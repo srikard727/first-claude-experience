@@ -1,0 +1,42 @@
+[
+  {
+    "name": "AAA",
+    "score": 3200,
+    "createdAt": 1780800000000
+  },
+  {
+    "name": "NEO",
+    "score": 2600,
+    "createdAt": 1780800001000
+  },
+  {
+    "name": "ZAP",
+    "score": 2100,
+    "createdAt": 1780800002000
+  },
+  {
+    "name": "PIX",
+    "score": 1700,
+    "createdAt": 1780800003000
+  },
+  {
+    "name": "BIT",
+    "score": 1300,
+    "createdAt": 1780800004000
+  },
+  {
+    "name": "RAD",
+    "score": 900,
+    "createdAt": 1780800005000
+  },
+  {
+    "name": "JET",
+    "score": 600,
+    "createdAt": 1780800006000
+  },
+  {
+    "name": "ASD",
+    "score": 13,
+    "createdAt": 1780805730562
+  }
+]

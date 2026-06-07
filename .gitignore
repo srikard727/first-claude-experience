@@ -1,0 +1,13 @@
+# dependencies
+node_modules/
+
+# expo / metro
+.expo/
+dist/
+web-build/
+
+# os
+.DS_Store
+
+# logs
+*.log
