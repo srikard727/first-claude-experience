@@ -30,6 +30,15 @@ function makeConfig(W, H) {
 const gapFactor = (score) => Math.max(0.32 - score * 0.006, 0.19);
 const speedFactor = (score) => 1 + Math.min(score * 0.02, 1.1);
 
+// Lifetimes for the little bits of "juice" layered on top of the sim.
+const POPUP_LIFETIME = 0.9; // seconds a floating "+5" stays on screen
+const BANNER_LIFETIME = 1.1; // seconds a combo/near-miss banner stays up
+const SHAKE_DURATION = 0.4; // seconds of screen-shake after death
+const FLASH_DURATION = 0.4; // seconds for the death flash to fade out
+const BOOM_DURATION = 0.5; // seconds the death burst animates for
+
+let nextFxId = 0;
+
 function makeStars(W, H, n = 28) {
   return Array.from({ length: n }, () => {
     const layer = Math.ceil(Math.random() * 3); // 1=far, 3=near
@@ -63,6 +72,10 @@ export default function GameScreen({ width, height, onGameOver }) {
       started: false,
       dead: false,
       spawnX: width + 40,
+      combo: 0,
+      banner: null, // { text, color, born }
+      popups: [], // floating "+5" texts: { id, x, y, born, text }
+      deathAt: null, // wall-clock ms — drives post-death fx after the loop freezes
     };
   }
 
@@ -90,12 +103,22 @@ export default function GameScreen({ width, height, onGameOver }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [width, height]);
 
+  function addPopup(g, x, y, text) {
+    g.popups.push({ id: nextFxId++, x, y, born: g.elapsed, text });
+  }
+
+  function showBanner(g, text, color) {
+    g.banner = { text, color, born: g.elapsed };
+  }
+
   function step(dt) {
     const c = cfg.current;
     const g = game.current;
     if (g.dead) return;
 
     g.elapsed += dt;
+    g.popups = g.popups.filter((p) => g.elapsed - p.born < POPUP_LIFETIME);
+    if (g.banner && g.elapsed - g.banner.born > BANNER_LIFETIME) g.banner = null;
     const speed = c.baseSpeed * speedFactor(g.score);
 
     // Parallax starfield always drifts, even on the title hover.
@@ -137,6 +160,7 @@ export default function GameScreen({ width, height, onGameOver }) {
       if (!b.passed && b.x + c.barrierW < c.rocketX) {
         b.passed = true;
         g.score += 1;
+        if (b.star && !b.star.taken) g.combo = 0; // missed a free combo extender
       }
     }
     g.barriers = g.barriers.filter((b) => b.x + c.barrierW > -10);
@@ -155,6 +179,15 @@ export default function GameScreen({ width, height, onGameOver }) {
       if (!overlapX) continue;
       if (rt < b.gapTop || rb > b.gapBottom) return die(g);
 
+      // Flag a close shave once per barrier — a little flow-state hit.
+      if (!b.nearMissShown) {
+        const clearance = Math.min(rt - b.gapTop, b.gapBottom - rb);
+        if (clearance < c.rocketH * 0.22) {
+          b.nearMissShown = true;
+          showBanner(g, "NEAR MISS!", COLORS.neon);
+        }
+      }
+
       // Grab the bonus star if we're flying through its gap.
       if (b.star && !b.star.taken) {
         const cx = b.x + c.barrierW / 2;
@@ -163,6 +196,9 @@ export default function GameScreen({ width, height, onGameOver }) {
         if (Math.abs(cx - rx) < c.barrierW && Math.abs(cy - g.y) < c.rocketH) {
           b.star.taken = true;
           g.score += 5;
+          g.combo += 1;
+          addPopup(g, rx, g.y, "+5");
+          if (g.combo >= 2) showBanner(g, `COMBO x${g.combo}!`, COLORS.neon2);
         }
       }
     }
@@ -170,6 +206,9 @@ export default function GameScreen({ width, height, onGameOver }) {
 
   function die(g) {
     g.dead = true;
+    // Wall-clock, not g.elapsed — the sim freezes on death but the loop keeps
+    // ticking renders, so this is what drives the post-death fx animations.
+    g.deathAt = Date.now();
     // Hand the final score up to the app shell.
     setTimeout(() => onGameOver(g.score), 120);
   }
@@ -179,8 +218,18 @@ export default function GameScreen({ width, height, onGameOver }) {
   const g = game.current;
   const flameOn = g.started && !g.dead && g.elapsed - g.lastThrust < 0.18;
 
+  // Death fx run on wall-clock time since the sim's own clock freezes on death.
+  const deathT = g.deathAt != null ? (Date.now() - g.deathAt) / 1000 : null;
+  const shaking = deathT != null && deathT < SHAKE_DURATION;
+  const shakeMag = shaking ? (1 - deathT / SHAKE_DURATION) * 8 : 0;
+  const shakeX = shaking ? Math.sin(deathT * 70) * shakeMag : 0;
+  const shakeY = shaking ? Math.cos(deathT * 53) * shakeMag : 0;
+  const flashOpacity = deathT != null ? Math.max(0, 0.5 - (deathT / FLASH_DURATION) * 0.5) : 0;
+  const booming = deathT != null && deathT < BOOM_DURATION;
+
   return (
     <Pressable style={{ flex: 1 }} onPressIn={thrust}>
+      <View style={{ flex: 1, transform: [{ translateX: shakeX }, { translateY: shakeY }] }}>
       {/* Parallax starfield */}
       {g.stars.map((s, i) => (
         <View
@@ -248,6 +297,107 @@ export default function GameScreen({ width, height, onGameOver }) {
         <PixelSprite {...ROCKET} pixel={c.pixel} />
       </View>
 
+      {/* Floating "+5" pickups */}
+      {g.popups.map((p) => {
+        const t = Math.min((g.elapsed - p.born) / POPUP_LIFETIME, 1);
+        return (
+          <Text
+            key={p.id}
+            style={{
+              position: "absolute",
+              left: p.x,
+              top: p.y - t * 34,
+              opacity: 1 - t,
+              color: COLORS.gold,
+              fontFamily: MONO,
+              fontWeight: "bold",
+              fontSize: Math.round(c.H * 0.045),
+              textShadowColor: COLORS.shadow,
+              textShadowOffset: { width: 1, height: 1 },
+            }}
+          >
+            {p.text}
+          </Text>
+        );
+      })}
+
+      {/* Death burst: a chunky pixel ring + "BOOM" stamp */}
+      {booming &&
+        Array.from({ length: 8 }).map((_, i) => {
+          const angle = (i / 8) * Math.PI * 2;
+          const dist = deathT * 150;
+          const size = Math.max(2, 9 - deathT * 16);
+          return (
+            <View
+              key={i}
+              style={{
+                position: "absolute",
+                left: c.rocketX + c.rocketW / 2 + Math.cos(angle) * dist - size / 2,
+                top: g.y + Math.sin(angle) * dist - size / 2,
+                width: size,
+                height: size,
+                backgroundColor: i % 2 === 0 ? COLORS.gold : COLORS.red,
+                opacity: Math.max(0, 1 - deathT / BOOM_DURATION),
+              }}
+            />
+          );
+        })}
+      {booming && (
+        <Text
+          style={{
+            position: "absolute",
+            left: c.rocketX - 26,
+            top: g.y - c.rocketH,
+            color: COLORS.ink,
+            fontFamily: MONO,
+            fontWeight: "bold",
+            fontSize: 20,
+            letterSpacing: 2,
+            opacity: Math.max(0, 1 - deathT / BOOM_DURATION),
+            textShadowColor: COLORS.red,
+            textShadowOffset: { width: 2, height: 2 },
+          }}
+        >
+          BOOM!
+        </Text>
+      )}
+
+      {/* Combo / near-miss banner */}
+      {g.banner && (() => {
+        const age = g.elapsed - g.banner.born;
+        const fadeStart = BANNER_LIFETIME - 0.25;
+        const opacity =
+          age < fadeStart ? 1 : Math.max(0, (BANNER_LIFETIME - age) / (BANNER_LIFETIME - fadeStart));
+        const pulse = 1 + Math.sin(age * 16) * 0.07;
+        return (
+          <View
+            style={{
+              position: "absolute",
+              top: c.H * 0.2,
+              left: 0,
+              right: 0,
+              alignItems: "center",
+              opacity,
+              transform: [{ scale: pulse }],
+            }}
+          >
+            <Text
+              style={{
+                color: g.banner.color,
+                fontFamily: MONO,
+                fontSize: 20,
+                fontWeight: "bold",
+                letterSpacing: 2,
+                textShadowColor: COLORS.shadow,
+                textShadowOffset: { width: 2, height: 2 },
+              }}
+            >
+              {g.banner.text}
+            </Text>
+          </View>
+        );
+      })()}
+
       {/* HUD */}
       <View style={{ position: "absolute", top: 14, left: 0, right: 0, alignItems: "center" }}>
         <Text
@@ -272,6 +422,23 @@ export default function GameScreen({ width, height, onGameOver }) {
             TAP TO FLY
           </Text>
         </View>
+      )}
+      </View>
+
+      {/* Death flash — sits outside the shaking layer so the tint stays put */}
+      {flashOpacity > 0 && (
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: COLORS.red,
+            opacity: flashOpacity,
+          }}
+        />
       )}
     </Pressable>
   );
